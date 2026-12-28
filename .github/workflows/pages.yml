@@ -36,6 +36,8 @@ jobs:
       - name: Refresh only from the public profile
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_public_profile)
         run: python update_public.py --out _site --flat-assets
+      - name: Build verified public knowledge
+        run: python build_knowledge.py --out _site --config xio-config.json
       - name: Validate static output
         run: python validate_static.py _site
       - uses: actions/configure-pages@v5
