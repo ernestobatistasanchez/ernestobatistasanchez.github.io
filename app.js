@@ -1,5 +1,5 @@
 /* Ernesto Batista Sánchez — static profile conversational navigator.
- * Searches only text already rendered in this public page. No network calls.
+ * Built-in local profile search with optional Cloudflare AI backed by public profile sources.
  */
 (() => {
   'use strict';
@@ -150,13 +150,44 @@
     return response(es?'No encuentro esa información en el perfil público. Puedo ayudarte con publicaciones, proyectos, docencia, subvenciones y medios. Para otras preguntas, consulta el contacto de Ernesto.':'I cannot find that information in the published profile. Try asking about publications, teaching, projects, research grants or media. For other questions, use Ernesto’s contact details.','contact','Contact');
   }
   const thread=$('#xio_b_thread');
+  const endpoint=$('meta[name="xiomara-ai-endpoint"]')?.content||'';
+  const remoteEnabled=/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\.workers\.dev\/ask$/.test(endpoint);
+  let request=null, generation=0;
+  const privateInput=q=>/[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:sk-[\w-]{15,}|ghp_[\w]{15,}|bearer\s+\S+|(?:password|contrase(?:ñ|n)a|api[ _-]?key)\s*[:=]\s*\S+)|\b\d{12,19}\b/i.test(q);
+  const spanish=q=>/\b(que|cual|cuales|donde|como|cuanto|sobre|quien|dime|hola|investigacion|publicaciones|docencia|ensenanza|tesis|proyectos|entrevistas)\b/.test(norm(q));
+  function revealAnchor(hash) {
+    if(!/^#[a-zA-Z0-9_-]+$/.test(hash))return;
+    const target=document.getElementById(hash.slice(1));if(!target)return;
+    const panel=target.closest('[data-panel]');if(panel)selectAudience(panel.dataset.panel);
+    const pub=target.closest('[data-pubpanel]');if(pub){const btn=$('[data-pubtab="'+pub.dataset.pubpanel+'"]',pub.closest('.b-pubs'));if(btn)pubTab(btn);}
+    for(let el=target;el;el=el.parentElement){if(el.tagName==='DETAILS')el.open=true;}
+    requestAnimationFrame(()=>target.scrollIntoView({block:'center',behavior:'instant'}));
+  }
+  async function remoteAnswer(q,signal) {
+    const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q}),credentials:'omit',referrerPolicy:'no-referrer',signal});
+    if(!r.ok)throw Error('unavailable');
+    const data=await r.json();if(data.mode!=='ai'||typeof data.text!=='string'||data.text.length>2000||!Array.isArray(data.sources)||data.sources.length<1||data.sources.length>3)throw Error('unverified');
+    const sources=data.sources.map((v,i)=>{
+      const u=new URL(v.url);
+      if(u.origin!=='https://ernestobatistasanchez.github.io'||u.pathname!=='/'||u.search||!/^#[a-zA-Z0-9_-]+$/.test(u.hash)||!document.getElementById(u.hash.slice(1))||typeof v.label!=='string'||v.label.length>180||typeof v.excerpt!=='string'||v.excerpt.length>230)throw Error('citation');
+      return {id:i+1,label:v.label,hash:u.hash,excerpt:v.excerpt};
+    });
+    return {text:data.text,sources};
+  }
   function appendMessage(role,text,reply) {
     const container=document.createElement('div'); container.className='b-msg b-msg-'+role;
     if(role==='bot') {
       const label=document.createElement('div');label.className='b-msg-who';label.textContent='Xiomara';container.append(label);
     }
     const content=document.createElement('div');content.className='b-msg-text';content.textContent=text; container.append(content);
-    if(reply?.key) {
+    if(reply?.sources) {
+      const area=document.createElement('div');area.className='b-msg-sources';
+      area.append(document.createTextNode('Sources / Fuentes: '));
+      for(const src of reply.sources) {
+        const link=document.createElement('a'); link.href=src.hash;link.dataset.xioSource=src.hash;link.textContent='['+src.id+'] '+src.label+' ↗';link.title=src.excerpt;
+        area.append(link,document.createElement('br'));
+      }container.append(area);
+    } else if(reply?.key) {
       const source=document.createElement('div');source.className='b-msg-sources';
       const link=document.createElement('a');link.textContent=reply.source+' ↗';
       link.href=sections.includes(reply.key)?'#paths':'#'+reply.key;
@@ -165,26 +196,38 @@
     }
     return container;
   }
-  function ask(q) {
-    q=tidy(q).slice(0,500);if(!q || !thread)return;
+  async function ask(q) {
+    q=tidy(q).slice(0,500);if(!q || !thread||request)return;
     let box=$('.b-thread',thread);
     if(!box){box=document.createElement('div');box.className='b-thread';thread.replaceChildren(box);}
     $('.b-thread-actions',box)?.remove();
-    const res=answer(q);
-    box.append(appendMessage('user',q),appendMessage('bot',res.text,res));
+    const id=++generation;box.append(appendMessage('user',q));
     const action=document.createElement('div');action.className='b-thread-actions';
     const clear=document.createElement('button');clear.type='button';clear.className='b-thread-clear';clear.id='xio_b_clear';clear.textContent='Clear conversation';
     action.append(clear);box.append(action);box.scrollTop=box.scrollHeight;
+    let res;
+    if(remoteEnabled&&!privateInput(q)){
+      const controller=new AbortController();request=controller;const timeout=setTimeout(()=>controller.abort(),15000);
+      const loading=appendMessage('bot',spanish(q)?'Consultando el perfil público…':'Consulting the public profile…');box.insertBefore(loading,action);
+      try{res=await remoteAnswer(q,controller.signal);}
+      catch{res=answer(q);res.text=(spanish(q)?'Búsqueda local del perfil: ':'Local profile search: ')+res.text;}
+      finally{clearTimeout(timeout);loading.remove();if(id===generation)request=null;}
+    } else if(remoteEnabled&&privateInput(q)) {
+      res={text:spanish(q)?'Por privacidad, no envié tu pregunta. Evita incluir datos personales o credenciales.':'For privacy, your question was not sent. Avoid including personal information or credentials.'};
+    } else res=answer(q);
+    if(id!==generation||!box.isConnected)return;
+    box.insertBefore(appendMessage('bot',res.text,res),action);box.scrollTop=box.scrollHeight;
   }
   document.addEventListener('click',e=>{
+    const source=e.target.closest('[data-xio-source]');if(source){e.preventDefault();history.replaceState(null,'',source.dataset.xioSource);revealAnchor(source.dataset.xioSource);return;}
     const pt=e.target.closest('[data-pubtab]');if(pt){pubTab(pt);return;}
     const b=e.target.closest('[data-audience-btn]');if(b){selectAudience(b.dataset.audienceBtn);return;}
     const n=e.target.closest('[data-goto]');if(n){e.preventDefault();closeMenu();selectAudience(n.dataset.goto,true);return;}
     if(e.target.closest('.b-nav a'))closeMenu();
     if(e.target.closest('#menu-toggle')){const active=document.body.classList.toggle('menu-open');menu?.setAttribute('aria-expanded',String(active));return;}
     const c=e.target.closest('.xio-chip');if(c){ask(c.dataset.q);return;}
-    if(e.target.closest('#xio-b-send')){const input=$('#xio-b-input');if(input?.value.trim()){ask(input.value);input.value='';}return;}
-    if(e.target.closest('#xio_b_clear')){thread.replaceChildren();$('#xio-b-input')?.focus();}
+    if(e.target.closest('#xio-b-send')){const input=$('#xio-b-input');if(input?.value.trim()&&!request){ask(input.value);input.value='';}return;}
+    if(e.target.closest('#xio_b_clear')){generation++;request?.abort();request=null;thread.replaceChildren();$('#xio-b-input')?.focus();}
   });
   document.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&e.target?.id==='xio-b-input'){e.preventDefault();$('#xio-b-send')?.click();}
@@ -192,4 +235,5 @@
   });
   let active='research';try {active=localStorage.getItem('ebs-audience')||active;} catch {}
   selectAudience(sections.includes(active)?active:'research');
+  revealAnchor(location.hash);window.addEventListener('hashchange',()=>revealAnchor(location.hash));
 })();
